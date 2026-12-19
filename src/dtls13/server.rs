@@ -713,17 +713,31 @@ impl State {
 
         server.shared_secret = Some(shared_secret);
 
-        // Select SRTP profile: first from client list that the server supports.
+        // Select the most preferred configured SRTP profile the client offered.
         // Per RFC 5764 Section 4.1.1, the server MUST select a profile that
         // both sides support.
         if let Some(profiles) = client_srtp_profiles {
-            for profile_id in profiles {
-                let profile: SrtpProfile = (*profile_id).into();
-                if SrtpProfile::ALL.contains(&profile) {
-                    server.negotiated_srtp_profile = Some(profile);
-                    break;
-                }
-            }
+            let profile = server
+                .engine
+                .config()
+                .srtp_profiles()
+                .iter()
+                .copied()
+                .find(|&preferred| profiles.iter().any(|&id| preferred == id.into()));
+            let Some(profile) = profile else {
+                // RFC 5764 Section 4.1.1: tell the client why with a handshake_failure alert,
+                // in plaintext since no keys exist yet.
+                server.engine.abort();
+                server
+                    .engine
+                    .create_plaintext_record(ContentType::Alert, false, |body| {
+                        body.push(2); // legacy level (ignored in DTLS 1.3)
+                        body.push(40); // handshake_failure
+                    })?;
+                server.state = State::Closed;
+                return Err(Error::SecurityError(crate::SecurityError::NoCommonSrtpProfile).into());
+            };
+            server.negotiated_srtp_profile = Some(profile);
         }
 
         // Store selected group and public key range for ServerHello

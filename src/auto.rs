@@ -158,7 +158,7 @@ impl HybridClientHello {
 
         // 5. use_srtp
         let start = ext_buf.len();
-        let use_srtp = UseSrtpExtension::default();
+        let use_srtp = UseSrtpExtension::offer(config.srtp_profiles());
         use_srtp.serialize(&mut ext_buf);
         ext_entries.push((EXT_USE_SRTP, start, ext_buf.len()));
 
@@ -433,6 +433,23 @@ pub(crate) enum DetectedVersion {
     Dtls12,
     Dtls13,
     Unknown,
+}
+
+/// The description of the fatal alert a server response starts with, if any.
+///
+/// Before a version is selected, a server can refuse the ClientHello only with a plaintext
+/// alert, such as handshake_failure.
+pub(crate) fn server_fatal_alert(packet: &[u8]) -> Option<u8> {
+    // Record header: content_type(1) + version(2) + epoch(2) + seq(6) + length(2) = 13
+    if packet.len() < 13 || packet[0] != 0x15 {
+        return None;
+    }
+    let record_len = u16::from_be_bytes([packet[11], packet[12]]) as usize;
+    // Alert: level(1) + description(1), where level 2 is fatal
+    match packet.get(13..13 + record_len)? {
+        [2, description] => Some(*description),
+        _ => None,
+    }
 }
 
 /// Detect DTLS version from a server response (ServerHello or HelloVerifyRequest).

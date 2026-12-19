@@ -52,6 +52,7 @@ use crate::dtls13::message::Random;
 use crate::dtls13::message::SessionId;
 use crate::dtls13::message::SignatureAlgorithmsExtension;
 use crate::dtls13::message::SignatureScheme;
+use crate::dtls13::message::SrtpSelection;
 use crate::dtls13::message::SupportedGroupsExtension;
 use crate::dtls13::message::SupportedVersionsClientHello;
 use crate::dtls13::message::UseSrtpExtension;
@@ -705,8 +706,21 @@ impl State {
             unreachable!()
         };
 
-        if let Some(profile) = ee.srtp_profiles().and_then(|profiles| profiles.first()) {
-            client.negotiated_srtp_profile = Some((*profile).into());
+        if let Some(selection) = ee.srtp_selection() {
+            let SrtpSelection::Profile(id) = selection else {
+                return Err(Error::SecurityError(
+                    crate::SecurityError::ServerSentInvalidSrtpSelection,
+                )
+                .into());
+            };
+            let profile = SrtpProfile::from(id);
+            if !client.engine.config().srtp_profiles().contains(&profile) {
+                return Err(Error::SecurityError(
+                    crate::SecurityError::ServerSelectedDisallowedSrtpProfile(profile),
+                )
+                .into());
+            }
+            client.negotiated_srtp_profile = Some(profile);
         }
 
         client.engine.advance_peer_handshake_seq();
@@ -1267,7 +1281,7 @@ fn handshake_create_client_hello(
 
     // 5. use_srtp extension
     let srtp_start = ext_buf.len();
-    let use_srtp = UseSrtpExtension::default();
+    let use_srtp = UseSrtpExtension::offer(engine.config().srtp_profiles());
     use_srtp.serialize(&mut ext_buf);
     let srtp_end = ext_buf.len();
     extensions.push(Extension {

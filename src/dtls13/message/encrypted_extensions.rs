@@ -1,4 +1,4 @@
-use super::{Extension, ExtensionType, SrtpProfileId, UseSrtpExtension};
+use super::{Extension, ExtensionType, SrtpSelection, UseSrtpExtension};
 use crate::buffer::Buf;
 use arrayvec::ArrayVec;
 use nom::Err;
@@ -12,13 +12,13 @@ use nom::number::complete::be_u16;
 pub struct EncryptedExtensions {
     pub extensions: ArrayVec<Extension, 5>,
     // Receive-side values; outbound serialization uses the raw extensions above.
-    srtp_profiles: Option<ArrayVec<SrtpProfileId, 3>>,
+    srtp_selection: Option<SrtpSelection>,
 }
 
 impl EncryptedExtensions {
     pub fn parse(input: &[u8], base_offset: usize) -> IResult<&[u8], EncryptedExtensions> {
         let original_input = input;
-        let mut srtp_profiles = None;
+        let mut srtp_selection = None;
         let (input, extensions_len) = be_u16(input)?;
         let (input, extensions_data) = take(extensions_len)(input)?;
 
@@ -44,7 +44,7 @@ impl EncryptedExtensions {
                 if ext.extension_type == ExtensionType::UseSrtp {
                     let range = &ext.extension_data_range;
                     let data = &original_input[range.start - base_offset..range.end - base_offset];
-                    srtp_profiles = Some(UseSrtpExtension::parse(data)?.1.profiles);
+                    srtp_selection = Some(UseSrtpExtension::parse_selection(data)?.1);
                 }
                 extensions
                     .try_push(ext)
@@ -57,7 +57,7 @@ impl EncryptedExtensions {
             input,
             EncryptedExtensions {
                 extensions,
-                srtp_profiles,
+                srtp_selection,
             },
         ))
     }
@@ -66,12 +66,12 @@ impl EncryptedExtensions {
     pub fn new(extensions: ArrayVec<Extension, 5>) -> Self {
         Self {
             extensions,
-            srtp_profiles: None,
+            srtp_selection: None,
         }
     }
 
-    pub fn srtp_profiles(&self) -> Option<&ArrayVec<SrtpProfileId, 3>> {
-        self.srtp_profiles.as_ref()
+    pub fn srtp_selection(&self) -> Option<SrtpSelection> {
+        self.srtp_selection
     }
 
     pub fn serialize(&self, buf: &[u8], output: &mut Buf) {

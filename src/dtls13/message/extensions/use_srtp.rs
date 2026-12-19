@@ -73,6 +73,15 @@ impl From<SrtpProfileId> for SrtpProfile {
     }
 }
 
+/// The profile a server's use_srtp reply selects.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SrtpSelection {
+    /// Exactly one known profile and an empty MKI.
+    Profile(SrtpProfileId),
+    /// Several profiles, an unknown profile, or an MKI the client did not offer.
+    Invalid,
+}
+
 /// UseSrtp extension as defined in RFC 5764
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UseSrtpExtension {
@@ -85,17 +94,16 @@ impl UseSrtpExtension {
         UseSrtpExtension { profiles, mki }
     }
 
-    /// Create a default UseSrtpExtension with standard profiles
-    pub fn default() -> Self {
-        let mut profiles = ArrayVec::new();
-        // Add profiles in order of preference (most secure first)
-        profiles.push(SrtpProfileId::SRTP_AEAD_AES_256_GCM);
-        profiles.push(SrtpProfileId::SRTP_AEAD_AES_128_GCM);
-        profiles.push(SrtpProfileId::SRTP_AES128_CM_SHA1_80);
-
-        // MKI is typically empty as per RFC 5764
+    /// Creates the client's offer of `profiles`, most preferred first, without an MKI.
+    ///
+    /// `profiles` holds each profile at most once, as [`Config::srtp_profiles`] guarantees.
+    ///
+    /// [`Config::srtp_profiles`]: crate::Config::srtp_profiles
+    pub fn offer(profiles: &[SrtpProfile]) -> Self {
         UseSrtpExtension {
-            profiles,
+            // The capacity holds every profile once, so collecting cannot overflow.
+            profiles: profiles.iter().map(|&profile| profile.into()).collect(),
+            // MKI is typically empty as per RFC 5764
             mki: ArrayVec::new(),
         }
     }
@@ -151,6 +159,36 @@ impl UseSrtpExtension {
                 mki: ArrayVec::try_from(mki).unwrap_or_default(),
             },
         ))
+    }
+
+    /// Parses a server's reply, which RFC 5764 Section 4.1.1 limits to exactly one profile and,
+    /// since dimpl offers no MKI, an empty MKI.
+    ///
+    /// Only a malformed vector fails to parse.
+    /// A well-formed reply that breaks those limits parses as [`SrtpSelection::Invalid`], so the
+    /// handshake rejects it instead of dropping it as unreadable.
+    pub fn parse_selection(input: &[u8]) -> IResult<&[u8], SrtpSelection> {
+        let (input, profiles_length) = be_u16(input)?;
+        if profiles_length == 0 || profiles_length % 2 != 0 {
+            return Err(Err::Failure(Error::new(input, ErrorKind::LengthValue)));
+        }
+        let (input, profiles) = take(profiles_length)(input)?;
+        let (input, mki_length) = be_u8(input)?;
+        let (input, _) = take(mki_length)(input)?;
+        if !input.is_empty() {
+            return Err(Err::Failure(Error::new(input, ErrorKind::LengthValue)));
+        }
+
+        let single_profile = if profiles.len() == 2 && mki_length == 0 {
+            SrtpProfileId::parse(profiles).ok()
+        } else {
+            None
+        };
+        let selection = match single_profile {
+            Some((_, profile)) => SrtpSelection::Profile(profile),
+            None => SrtpSelection::Invalid,
+        };
+        Ok((input, selection))
     }
 
     pub fn serialize(&self, output: &mut Buf) {
@@ -226,7 +264,7 @@ mod tests {
 
     #[test]
     fn capacity_matches_profile_count() {
-        let ext = UseSrtpExtension::default();
+        let ext = UseSrtpExtension::offer(SrtpProfile::ALL);
         assert_eq!(
             ext.profiles.capacity(),
             SrtpProfileId::supported().len(),
@@ -294,5 +332,42 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    /// A server reply selects exactly one known profile with an empty MKI.
+    #[test]
+    fn selection_accepts_one_known_profile() {
+        let (_, selection) = UseSrtpExtension::parse_selection(&[0, 2, 0, 8, 0]).unwrap();
+        assert_eq!(
+            selection,
+            SrtpSelection::Profile(SrtpProfileId::SRTP_AEAD_AES_256_GCM)
+        );
+    }
+
+    /// Well-formed replies that break RFC 5764 Section 4.1.1 parse, but as invalid selections.
+    #[test]
+    fn selection_rejects_unknown_several_or_mki() {
+        for reply in [
+            // Only an unknown profile
+            &[0, 2, 0, 2, 0][..],
+            // Two profiles
+            &[0, 4, 0, 8, 0, 1, 0],
+            // A non-empty MKI
+            &[0, 2, 0, 8, 1, 0xaa],
+        ] {
+            let (_, selection) = UseSrtpExtension::parse_selection(reply).unwrap();
+            assert_eq!(selection, SrtpSelection::Invalid, "{reply:02x?}");
+        }
+    }
+
+    /// A malformed reply vector fails to parse.
+    #[test]
+    fn selection_rejects_malformed_vectors() {
+        for reply in [&[0, 0, 0][..], &[0, 3, 0, 8, 0, 0], &[0, 2, 0, 8, 0, 0xff]] {
+            assert!(
+                UseSrtpExtension::parse_selection(reply).is_err(),
+                "{reply:02x?}"
+            );
+        }
     }
 }

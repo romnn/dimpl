@@ -2,6 +2,7 @@
 
 use std::fmt;
 
+use crate::crypto::SrtpProfile;
 use crate::dtls12::message::Dtls12CipherSuite;
 use crate::types::CompressionMethod;
 use crate::types::Dtls13CipherSuite;
@@ -436,6 +437,10 @@ pub enum SecurityError {
     ServerSelectedDisallowedCipherSuite(Dtls12CipherSuite),
     /// The server selected a DTLS 1.3 cipher suite disallowed by configuration.
     ServerSelectedDisallowedDtls13CipherSuite(Dtls13CipherSuite),
+    /// The server selected an SRTP profile the client did not offer.
+    ServerSelectedDisallowedSrtpProfile(SrtpProfile),
+    /// The server's use_srtp reply did not name exactly one known profile with an empty MKI.
+    ServerSentInvalidSrtpSelection,
     /// DTLS 1.2 extended master secret was required but not negotiated.
     ExtendedMasterSecretNotNegotiated,
     /// No mutually acceptable cipher suite was found.
@@ -460,6 +465,8 @@ pub enum SecurityError {
     NoCommonCipherSuite,
     /// No common DTLS 1.3 key exchange group was found.
     NoCommonKeyExchangeGroup,
+    /// The client offered SRTP, but none of the configured SRTP profiles.
+    NoCommonSrtpProfile,
     /// A HelloRetryRequest selected a disallowed cipher suite.
     HrrSelectedDisallowedCipherSuite,
     /// A HelloRetryRequest did not select DTLS 1.3.
@@ -559,6 +566,8 @@ pub enum ConfigError {
     NoDtls12KeyExchangeGroupsAfterFiltering,
     /// DTLS 1.3 suites are enabled but no key exchange group remains enabled.
     NoDtls13KeyExchangeGroupsAfterFiltering,
+    /// The configured list of SRTP profiles is empty.
+    NoSrtpProfiles,
     /// Crypto provider validation failed.
     CryptoProvider(CryptoProviderValidationError),
 }
@@ -1128,6 +1137,12 @@ impl fmt::Display for SecurityError {
             Self::ServerSelectedDisallowedDtls13CipherSuite(suite) => {
                 write!(f, "server selected disallowed cipher suite: {suite:?}")
             }
+            Self::ServerSelectedDisallowedSrtpProfile(profile) => {
+                write!(f, "server selected disallowed SRTP profile: {profile}")
+            }
+            Self::ServerSentInvalidSrtpSelection => {
+                write!(f, "server sent an invalid SRTP profile selection")
+            }
             Self::ExtendedMasterSecretNotNegotiated => {
                 write!(f, "extended master secret not negotiated")
             }
@@ -1158,6 +1173,7 @@ impl fmt::Display for SecurityError {
             }
             Self::NoCommonCipherSuite => write!(f, "no common cipher suite found"),
             Self::NoCommonKeyExchangeGroup => write!(f, "no common key exchange group"),
+            Self::NoCommonSrtpProfile => write!(f, "no common SRTP profile"),
             Self::HrrSelectedDisallowedCipherSuite => {
                 write!(f, "HRR selected disallowed cipher suite")
             }
@@ -1266,6 +1282,7 @@ impl fmt::Display for ConfigError {
                 f,
                 "DTLS 1.3 cipher suites are enabled but no key exchange groups remain after filtering"
             ),
+            Self::NoSrtpProfiles => write!(f, "no SRTP profiles configured"),
             Self::CryptoProvider(err) => write!(f, "crypto provider validation failed: {err}"),
         }
     }

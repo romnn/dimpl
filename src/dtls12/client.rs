@@ -29,7 +29,7 @@ use crate::dtls12::message::{ClientPskKeys, ServerKeyExchangeParams};
 use crate::dtls12::message::{CompressionMethod, ContentType, Cookie};
 use crate::dtls12::message::{DigitallySigned, Dtls12CipherSuite};
 use crate::dtls12::message::{ExtensionType, KeyExchangeAlgorithm, MessageType, ProtocolVersion};
-use crate::dtls12::message::{Random, SessionId, SignatureAndHashAlgorithm};
+use crate::dtls12::message::{Random, SessionId, SignatureAndHashAlgorithm, SrtpSelection};
 use crate::timer::HandshakeTimers;
 use crate::{Config, DtlsCertificate, Error, InternalError, KeyingMaterial, Output};
 
@@ -524,11 +524,21 @@ impl State {
         let extended_master_secret = extensions
             .iter()
             .any(|ext| ext.extension_type == ExtensionType::ExtendedMasterSecret);
-        if let Some(profile) = server_hello
-            .srtp_profiles()
-            .and_then(|profiles| profiles.first())
-        {
-            client.negotiated_srtp_profile = Some((*profile).into());
+        if let Some(selection) = server_hello.srtp_selection() {
+            let SrtpSelection::Profile(id) = selection else {
+                return Err(Error::SecurityError(
+                    crate::SecurityError::ServerSentInvalidSrtpSelection,
+                )
+                .into());
+            };
+            let profile = SrtpProfile::from(id);
+            if !client.engine.config().srtp_profiles().contains(&profile) {
+                return Err(Error::SecurityError(
+                    crate::SecurityError::ServerSelectedDisallowedSrtpProfile(profile),
+                )
+                .into());
+            }
+            client.negotiated_srtp_profile = Some(profile);
         }
 
         // Without extended master secret, in DTLS1.2 a security attack

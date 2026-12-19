@@ -3,7 +3,7 @@ use std::panic::{RefUnwindSafe, UnwindSafe};
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::crypto::{CryptoProvider, SupportedDtls12CipherSuite};
+use crate::crypto::{CryptoProvider, SrtpProfile, SupportedDtls12CipherSuite};
 use crate::crypto::{SupportedDtls13CipherSuite, SupportedKxGroup};
 use crate::dtls12::message::Dtls12CipherSuite;
 use crate::types::{Dtls13CipherSuite, NamedGroup};
@@ -77,6 +77,7 @@ pub struct Config {
     dtls12_cipher_suites: Option<Vec<Dtls12CipherSuite>>,
     dtls13_cipher_suites: Option<Vec<Dtls13CipherSuite>>,
     kx_groups: Option<Vec<NamedGroup>>,
+    srtp_profiles: Vec<SrtpProfile>,
     psk: Option<Psk>,
 }
 
@@ -98,6 +99,7 @@ impl Config {
             dtls12_cipher_suites: None,
             dtls13_cipher_suites: None,
             kx_groups: None,
+            srtp_profiles: SrtpProfile::ALL.to_vec(),
             psk: None,
         }
     }
@@ -287,6 +289,14 @@ impl Config {
                 None => true,
             })
     }
+
+    /// SRTP protection profiles to negotiate, most preferred first.
+    ///
+    /// Never empty and free of repeats.
+    /// See [`ConfigBuilder::srtp_profiles`] for how both roles use them.
+    pub fn srtp_profiles(&self) -> &[SrtpProfile] {
+        &self.srtp_profiles
+    }
 }
 
 /// Builder for [`Config`]. See each setter for defaults.
@@ -305,6 +315,7 @@ pub struct ConfigBuilder {
     dtls12_cipher_suites: Option<Vec<Dtls12CipherSuite>>,
     dtls13_cipher_suites: Option<Vec<Dtls13CipherSuite>>,
     kx_groups: Option<Vec<NamedGroup>>,
+    srtp_profiles: Vec<SrtpProfile>,
     psk: Option<Psk>,
 }
 
@@ -478,6 +489,25 @@ impl ConfigBuilder {
         self
     }
 
+    /// Set the SRTP protection profiles to negotiate, most preferred first.
+    ///
+    /// A client offers exactly these profiles in this order.
+    /// A server selects the first of these profiles that the client offered.
+    /// When the client offers SRTP but none of these profiles, the server fails the
+    /// handshake with [`crate::SecurityError::NoCommonSrtpProfile`].
+    /// A repeated profile counts at its first position.
+    ///
+    /// Defaults to [`SrtpProfile::ALL`]. Must not be empty.
+    pub fn srtp_profiles(mut self, profiles: &[SrtpProfile]) -> Self {
+        self.srtp_profiles.clear();
+        for &profile in profiles {
+            if !self.srtp_profiles.contains(&profile) {
+                self.srtp_profiles.push(profile);
+            }
+        }
+        self
+    }
+
     /// Configure PSK for a client endpoint.
     ///
     /// The `identity` is sent to the server during the handshake.
@@ -549,6 +579,10 @@ impl ConfigBuilder {
         // Validate aead_encryption_limit: must be at least 1
         if self.aead_encryption_limit == 0 {
             return Err(Error::ConfigError(ConfigError::AeadEncryptionLimitTooSmall));
+        }
+
+        if self.srtp_profiles.is_empty() {
+            return Err(Error::ConfigError(ConfigError::NoSrtpProfiles));
         }
 
         // Validate cipher suite filters: at least one version must have suites.
@@ -642,6 +676,7 @@ impl ConfigBuilder {
             dtls12_cipher_suites: self.dtls12_cipher_suites,
             dtls13_cipher_suites: self.dtls13_cipher_suites,
             kx_groups: self.kx_groups,
+            srtp_profiles: self.srtp_profiles,
             psk: self.psk,
         })
     }
@@ -692,6 +727,7 @@ impl fmt::Debug for Config {
             .field("dtls12_cipher_suites", &self.dtls12_cipher_suites)
             .field("dtls13_cipher_suites", &self.dtls13_cipher_suites)
             .field("kx_groups", &self.kx_groups)
+            .field("srtp_profiles", &self.srtp_profiles)
             .field("psk", &self.psk)
             .finish()
     }
@@ -717,6 +753,7 @@ impl fmt::Debug for ConfigBuilder {
             .field("dtls12_cipher_suites", &self.dtls12_cipher_suites)
             .field("dtls13_cipher_suites", &self.dtls13_cipher_suites)
             .field("kx_groups", &self.kx_groups)
+            .field("srtp_profiles", &self.srtp_profiles)
             .field("psk", &self.psk)
             .finish()
     }
@@ -903,6 +940,39 @@ mod tests {
             Err(other) => panic!("expected ConfigError, got: {other:?}"),
             Ok(_) => panic!("expected error for empty kx groups"),
         }
+    }
+
+    #[test]
+    fn srtp_profiles_default_to_all() {
+        assert_eq!(Config::default().srtp_profiles(), SrtpProfile::ALL);
+    }
+
+    #[test]
+    fn srtp_profiles_keep_first_occurrence() {
+        let config = Config::builder()
+            .srtp_profiles(&[
+                SrtpProfile::AES128_CM_SHA1_80,
+                SrtpProfile::AEAD_AES_128_GCM,
+                SrtpProfile::AES128_CM_SHA1_80,
+            ])
+            .build()
+            .expect("repeated SRTP profiles should build");
+        assert_eq!(
+            config.srtp_profiles(),
+            &[
+                SrtpProfile::AES128_CM_SHA1_80,
+                SrtpProfile::AEAD_AES_128_GCM
+            ]
+        );
+    }
+
+    #[test]
+    fn empty_srtp_profiles_rejected() {
+        let error = Config::builder()
+            .srtp_profiles(&[])
+            .build()
+            .expect_err("empty SRTP profiles should be rejected");
+        assert_eq!(error, Error::ConfigError(ConfigError::NoSrtpProfiles));
     }
 
     #[test]

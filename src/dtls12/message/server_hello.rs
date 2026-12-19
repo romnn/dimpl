@@ -1,6 +1,5 @@
-use super::SrtpProfileVec;
 use super::extension::ExtensionVec;
-use super::extensions::use_srtp::{SrtpProfileId, UseSrtpExtension};
+use super::extensions::use_srtp::{SrtpProfileId, SrtpSelection, UseSrtpExtension};
 use super::{CompressionMethod, Dtls12CipherSuite, Extension, ExtensionType};
 use super::{ProtocolVersion, Random, SessionId};
 use crate::buffer::Buf;
@@ -18,7 +17,7 @@ pub struct ServerHello {
     pub compression_method: CompressionMethod,
     pub extensions: Option<ExtensionVec>,
     // Receive-side values; outbound serialization uses the raw extensions above.
-    srtp_profiles: Option<SrtpProfileVec>,
+    srtp_selection: Option<SrtpSelection>,
 }
 
 impl ServerHello {
@@ -37,7 +36,7 @@ impl ServerHello {
             cipher_suite,
             compression_method,
             extensions,
-            srtp_profiles: None,
+            srtp_selection: None,
         }
     }
 
@@ -88,7 +87,7 @@ impl ServerHello {
 
     pub fn parse(input: &[u8], base_offset: usize) -> IResult<&[u8], ServerHello> {
         let original_input = input;
-        let mut srtp_profiles = None;
+        let mut srtp_selection = None;
         let (input, server_version) = ProtocolVersion::parse(input)?;
         let (input, random) = Random::parse(input)?;
         let (input, session_id) = SessionId::parse(input)?;
@@ -141,7 +140,7 @@ impl ServerHello {
                             let range = &ext.extension_data_range;
                             let data =
                                 &original_input[range.start - base_offset..range.end - base_offset];
-                            srtp_profiles = Some(UseSrtpExtension::parse(data)?.1.profiles);
+                            srtp_selection = Some(UseSrtpExtension::parse_selection(data)?.1);
                         }
                         extensions_vec.try_push(ext).map_err(|_| {
                             Err::Failure(Error::new(current_input, ErrorKind::LengthValue))
@@ -166,13 +165,13 @@ impl ServerHello {
                 cipher_suite,
                 compression_method,
                 extensions,
-                srtp_profiles,
+                srtp_selection,
             },
         ))
     }
 
-    pub fn srtp_profiles(&self) -> Option<&SrtpProfileVec> {
-        self.srtp_profiles.as_ref()
+    pub fn srtp_selection(&self) -> Option<SrtpSelection> {
+        self.srtp_selection
     }
 
     pub fn serialize(&self, source_buf: &[u8], output: &mut Buf) {

@@ -1,5 +1,11 @@
 # Unreleased
 
+  * Add `ConfigBuilder::srtp_profiles` to choose and order the SRTP profiles to negotiate
+  * Select the server's preferred SRTP profile in DTLS 1.3, as DTLS 1.2 does
+  * Fail the handshake with a handshake_failure alert when a client offers no configured SRTP profile
+  * Require a server's use_srtp reply to select exactly one offered profile without an MKI
+  * Fail an auto client on a fatal alert that arrives before the version is selected
+
 # 0.9.0
 
   * Update yanked crypto-bigint and remove unused cargo-deny licenses #206

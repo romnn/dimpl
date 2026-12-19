@@ -451,24 +451,30 @@ impl State {
             .into());
         }
 
-        // Select SRTP profile according to server priority: AES256GCM, AES128GCM, then SHA1
+        // Select the most preferred configured SRTP profile the client offered
         if let Some(profiles) = client_srtp_profiles {
-            // Map client profile ids to SrtpProfile, then pick our preferred
-            let mut selected_profile: Option<SrtpProfile> = None;
-            for preferred in [
-                SrtpProfile::AEAD_AES_256_GCM,
-                SrtpProfile::AEAD_AES_128_GCM,
-                SrtpProfile::AES128_CM_SHA1_80,
-            ] {
-                if profiles.iter().any(|pid| preferred == (*pid).into()) {
-                    selected_profile = Some(preferred);
-                    break;
-                }
-            }
-            server.negotiated_srtp_profile = selected_profile;
-            if let Some(profile) = server.negotiated_srtp_profile {
-                debug!("Negotiated SRTP profile: {:?}", profile);
-            }
+            let profile = server
+                .engine
+                .config()
+                .srtp_profiles()
+                .iter()
+                .copied()
+                .find(|&preferred| profiles.iter().any(|&id| preferred == id.into()));
+            let Some(profile) = profile else {
+                // RFC 5764 Section 4.1.1: tell the client why with a handshake_failure alert,
+                // in plaintext since no keys exist yet.
+                server.engine.abort();
+                server
+                    .engine
+                    .create_record(ContentType::Alert, 0, false, |body| {
+                        body.push(2); // fatal
+                        body.push(40); // handshake_failure
+                    })?;
+                server.state = State::Closed;
+                return Err(Error::SecurityError(crate::SecurityError::NoCommonSrtpProfile).into());
+            };
+            debug!("Negotiated SRTP profile: {:?}", profile);
+            server.negotiated_srtp_profile = Some(profile);
         }
 
         // Store client's offers for later selection

@@ -36,7 +36,7 @@ pub use extensions::ECPointFormatsExtension;
 pub use extensions::SignatureAlgorithmsExtension;
 pub use extensions::SupportedGroupsExtension;
 pub use extensions::UseSrtpExtension;
-pub use extensions::use_srtp::{SrtpProfileId, SrtpProfileVec};
+pub use extensions::use_srtp::{SrtpProfileId, SrtpProfileVec, SrtpSelection};
 pub use finished::Finished;
 pub use handshake::{Body, Handshake, Header, MessageType};
 pub use hello_verify::HelloVerifyRequest;
